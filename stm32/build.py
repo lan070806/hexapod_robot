@@ -24,7 +24,7 @@ for folder in ['compat', '.', 'third_party/CMSIS/Core/Include',
                'third_party/CMSIS/Device/ST/STM32F4xx/Include', '../pico/Inc', 'third_party/tinyusb/src']:
     flags += ['-I', str(root/folder)]
 sources = sorted((root/'../pico/Src').glob('*.c')) + [root/'../pico/hexapod_pico.c',
-    root/'zp_serial.c', root/'platform.c', root/'servo_backend.c', root/'usb_console.c']
+    root/'keyboard.c', root/'zp_serial.c', root/'platform.c', root/'servo_backend.c', root/'usb_console.c']
 for name in ['tusb.c','common/tusb_fifo.c','device/usbd.c','class/cdc/cdc_device.c','portable/synopsys/dwc2/dcd_dwc2.c','portable/synopsys/dwc2/dwc2_common.c']:
     sources.append(root/'third_party/tinyusb/src'/name)
 objects = []
