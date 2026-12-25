@@ -769,6 +769,7 @@ function addLog(line, cls) {
 
 /* ---------------- 分页 ---------------- */
 function showTab(name) {
+  if (name !== "ctrl") keyboard.disable();
   /* 认不出的名字 (旧书签如 #params, 或手改的 hash) 回落到状态页 ——
    * 否则没有任何 tabpage 匹配, 页面会整片空白 */
   if (!document.querySelector(`.tab[data-tab="${name}"]`)) name = "dash";
@@ -1701,6 +1702,16 @@ const perCustomHTML = `
  * 固定命令走 data-cmd 的通用接线 —— 与日志页命令框、校准页同一套, 不经过服务端解析。
  * 方向按钮的名字与固件自己的帮助行一致 (hal_pico.c: !F 前进 !L 左移 !Q 左转 …)。 */
 const ctrlCustomHTML = `
+    <div class="box wide">
+      <h2>键盘控制 · F407</h2>
+      <button id="keyboard-toggle" class="mini" type="button">启用键盘</button>
+      <span id="keyboard-status" role="status">未启用</span>
+      <p>W/S 前后 · A/D 左右平移 · Q/E 左右转 · R/F 升降机身</p>
+      <p>Enter 解锁/上锁 · B 姿态模式 · 1–5 步态 · [ / &#92; / ] 窄/正常/宽站姿 · Z/X 降低/增加抬脚高度</p>
+      <p>Space 停止 · Esc 上锁并退出键盘。姿态模式下 W/S、A/D、Q/E 控制俯仰、横滚、偏航。</p>
+      <p class="note">先连接 F407，再启用键盘。松开方向键停止对应输入，离开本页或窗口失焦会退出并上锁。输入框内打字会退出键盘。固件心跳超时 400ms 后上锁，重新接管需再次启用并按 Enter。</p>
+    </div>
+
     <div class="box wide">
       <h2>舵机供电</h2>
       <div class="quick">
@@ -2837,6 +2848,7 @@ function setBanner(show, text) {
 }
 
 function setLink(up, msg) {
+  if (!up) keyboard.disable();
   BRIDGE_UP = !!up;
   $("linkdot").className = "dot " + (up ? "on" : "off");
   $("linktxt").textContent = msg;
@@ -2868,6 +2880,7 @@ async function enterDebug() {
 }
 
 function leaveDebug(msg) {
+  keyboard.disable();
   if (!inDebug) { renderWelcome(msg); return; }
   inDebug = false;
   $("app").hidden = true;
@@ -3668,6 +3681,147 @@ async function sendCmd(cmd) {
   const r = await post("/cmd", cmd);
   if (!r.ok) addLog("[本页] 发送失败: " + (r.err || "未知"), "l-err");
 }
+/* KEYBOARD_CONTROLLER_BEGIN */
+class KeyboardController {
+  constructor(send, changed, now = () => Date.now()) {
+    this.send = send;
+    this.now = now;
+    this.lastSend = 0;
+    this.changed = changed;
+    this.enabled = false;
+    this.busy = false;
+    this.keys = new Set();
+    this.actions = [];
+    this.sequence = 0;
+    this.session = 0;
+    this.dirty = false;
+    this.lastAction = 0;
+    this.stopping = false;
+  }
+  async enable(session) {
+    if (this.enabled || this.busy || this.stopping) return;
+    this.session = session;
+    this.sequence = 0;
+    this.keys.clear();
+    this.actions = [];
+    this.lastAction = 0;
+    this.busy = true;
+    const ok = await this.send(`!KEY ${this.session} ${++this.sequence} 0`);
+    this.busy = false;
+    if (this.stopping) { this.pump(); return; }
+    this.lastSend = this.now();
+    this.enabled = !!ok;
+    this.changed(this.enabled);
+  }
+  disable() {
+    if (!this.enabled && !this.busy) return;
+    this.enabled = false;
+    this.keys.clear();
+    this.actions = [];
+    this.stopping = true;
+    this.changed(false);
+    this.pump();
+  }
+  key(code, down, repeat = false) {
+    if (!this.enabled || !Object.hasOwn(KeyboardController.codes, code)) return false;
+    if (down && !repeat && !this.keys.has(code)) {
+      const bit = KeyboardController.codes[code];
+      if (bit >= 8 && bit < 20 && this.actions.length < 8) this.actions.push(1 << bit);
+    }
+    if (down && code === "Space") { this.keys.clear(); this.actions = []; }
+    if (down) this.keys.add(code);
+    else this.keys.delete(code);
+    this.dirty = true;
+    this.pump();
+    return true;
+  }
+  async pump() {
+    if (this.enabled && this.now() - this.lastSend >= 350) {
+      this.disable();
+      return;
+    }
+    if (this.busy || (!this.enabled && !this.stopping)) return;
+    let mask = 0;
+    if (this.stopping) mask = 1 << 21;
+    else {
+      for (const code of this.keys) {
+        const bit = KeyboardController.codes[code];
+        if (bit < 8 || bit >= 20) mask |= 1 << bit;
+      }
+      // Insert a released action frame between pulses, including identical actions.
+      const action = this.lastAction ? 0 : (this.actions.shift() || 0);
+      this.lastAction = action;
+      mask |= action;
+    }
+    this.busy = true;
+    this.dirty = false;
+    const stopping = this.stopping;
+    const sentAt = this.now();
+    const ok = await this.send(`!KEY ${this.session} ${++this.sequence} ${mask}`);
+    this.busy = false;
+    if (this.enabled && this.now() - sentAt >= 350) { this.disable(); return; }
+    if (stopping) this.stopping = false;
+    this.lastSend = this.now();
+    if (!ok) {
+      this.enabled = false;
+      this.stopping = false;
+      this.keys.clear();
+      this.actions = [];
+      this.changed(false);
+      return;
+    }
+    if (this.stopping || this.dirty || this.actions.length || this.lastAction) this.pump();
+  }
+}
+KeyboardController.codes = {
+  KeyW: 0, KeyS: 1, KeyA: 2, KeyD: 3, KeyQ: 4, KeyE: 5, KeyR: 6, KeyF: 7,
+  Enter: 8, KeyB: 9, Digit1: 10, Digit2: 11, Digit3: 12, Digit4: 13, Digit5: 14,
+  BracketLeft: 15, Backslash: 16, BracketRight: 17, KeyZ: 18, KeyX: 19,
+  Space: 20, Escape: 21
+};
+/* KEYBOARD_CONTROLLER_END */
+const keyboard = new KeyboardController(async line => {
+  try {
+    if (MODE === "direct") return await Direct.writeLine(line);
+    return !!(await post("/cmd", line)).ok;
+  } catch { return false; }
+}, enabled => {
+  $("keyboard-toggle").textContent = enabled ? "退出键盘并上锁" : "启用键盘";
+  $("keyboard-status").textContent = enabled ? "已启用 · Enter 解锁" : "未启用";
+});
+$("keyboard-toggle").onclick = () => {
+  if (keyboard.enabled) keyboard.disable();
+  else if (inDebug && !$("tab-ctrl").hidden && !document.hidden) {
+    const session = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
+    keyboard.enable(session);
+    $("keyboard-toggle").blur();
+  }
+};
+function keyboardTyping(target) {
+  return target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(target.tagName));
+}
+document.addEventListener("keydown", e => {
+  if (!keyboard.enabled) return;
+  if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || keyboardTyping(e.target)) {
+    keyboard.disable();
+    return;
+  }
+  if (e.code === "Escape") {
+    e.preventDefault();
+    keyboard.disable();
+  } else if (keyboard.key(e.code, true, e.repeat)) e.preventDefault();
+});
+document.addEventListener("keyup", e => {
+  if (keyboard.key(e.code, false)) e.preventDefault();
+});
+document.addEventListener("focusin", e => {
+  if (keyboardTyping(e.target)) keyboard.disable();
+});
+window.addEventListener("blur", () => keyboard.disable());
+window.addEventListener("pagehide", () => keyboard.disable());
+document.addEventListener("visibilitychange", () => { if (document.hidden) keyboard.disable(); });
+setInterval(() => keyboard.pump(), 100);
+
 $("send").onclick = () => { sendCmd($("cmd").value); $("cmd").value = ""; hIdx = -1; };
 $("cmd").addEventListener("keydown", (e) => {
   if (e.key === "Enter") { hist$.push($("cmd").value); $("send").click(); }

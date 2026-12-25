@@ -9,6 +9,8 @@
 #include "hexapod_hal.h"
 #ifdef HEXAPOD_F407
 #include "servo_backend.h"
+#include "keyboard.h"
+static keyboard_t g_keyboard;
 #endif
 #include "hexapod_config.h"
 #include "bno055.h"
@@ -707,16 +709,21 @@ static void dc_motor_apply(bool en)
 #define INPUT_UART_BAUD_CRSF    420000
 
 #define INPUT_BUF_SIZE          64
+#if INPUT_CONTROL_MODE != 2
 static uint8_t input_rx_buf[INPUT_BUF_SIZE];
 static volatile uint8_t input_rx_head = 0;
 static volatile uint8_t input_rx_tail = 0;
+#endif
 
 /* CRSF 解析器和状态（全局） */
 static crsf_parser_t g_crsf_parser;
 static crsf_state_t  g_crsf_state;
 static bool g_crsf_mode = false;           // true=CRSF模式, false=串口命令模式
+#if INPUT_CONTROL_MODE != 2
 static uint32_t g_last_crsf_frame_ms = 0;  // 最后CRSF帧时间
-static uint32_t g_last_crsf_frame_count = 0; // 上次查询时的帧计数（调试用）
+
+#endif
+static uint32_t g_last_crsf_frame_count = 0; // Diagnostic counter, including USB builds.
 
 /* 遥控门 (!RC): 锁定期间遥控输入不应用到机器人 (调试页专用, 见 !RC 命令)。
  * g_rc_lock_ms = 最近一次 "!RC 锁定" 命令的时刻, 由上位机心跳 (~2s) 刷新;
@@ -942,6 +949,7 @@ static void calib_quit(void)
     hal_debug_printf("[CAL] Calibration exited. All servos → center (0).\r\n");
 }
 
+#if INPUT_CONTROL_MODE != 2
 static void input_uart_irq_handler(void)
 {
     while (uart_is_readable(INPUT_UART_ID)) {
@@ -965,9 +973,15 @@ static void crsf_uart_irq_handler(void)
     }
 }
 
+#endif
+
 bool hal_input_is_ps2(void)
 {
+#if PS2_ENABLED
     return g_input_mode == INPUT_MODE_PS2;
+#else
+    return false;
+#endif
 }
 
 #if INPUT_CONTROL_MODE != 2
@@ -2087,6 +2101,7 @@ static uint8_t cmd_line_push(cmd_line_t *cl, int ch)
             cl->overflow = false;
             return 0;
         }
+        cl->buf[n] = '\0';
         cl->len = 0;
         return n;                            /* 内容已交给调用方, 缓冲即可复用 */
     }
@@ -2102,6 +2117,28 @@ static uint8_t cmd_line_push(cmd_line_t *cl, int ch)
 static bool parse_serial_command(control_state_t *ctrl_state, uint8_t *buf, uint8_t len)
 {
     if (len < 2 || buf[0] != '!') return false;
+#ifdef HEXAPOD_F407
+    if (len >= 4 && memcmp(buf, "!KEY", 4) == 0) {
+        if (!ctrl_state || memchr(buf, '\0', len)) return false;
+        if (g_calib_active || hal_is_period_calib_active()) {
+            keyboard_cancel(&g_keyboard, ctrl_state);
+            return false;
+        }
+        keyboard_limits_t limits = {
+            .forward = TRAVEL_MAX_FORWARD_MM < 60 ? TRAVEL_MAX_FORWARD_MM : 60,
+            .strafe = TRAVEL_MAX_STRAFE_MM < 40 ? TRAVEL_MAX_STRAFE_MM : 40,
+            .turn = TRAVEL_MAX_TURN_MM < 40 ? TRAVEL_MAX_TURN_MM : 40,
+            .rotation = BODY_ROTATION_MAX, .height = BODY_HEIGHT_RANGE_MM,
+            .lift_min = LIFT_HEIGHT_MIN_MM, .lift_max = LIFT_HEIGHT_MAX_MM
+        };
+        uint8_t gait = ctrl_state->gait_type;
+        bool accepted = keyboard_frame(&g_keyboard, ctrl_state, (char *)buf,
+                                       hal_get_tick_ms(), &limits);
+        if (accepted && gait != ctrl_state->gait_type)
+            hexapod_gait_select((gait_type_t)ctrl_state->gait_type, ctrl_state);
+        return accepted;
+    }
+#endif
 
     /* ---- !I2C2: 外部软件 I2C (GP26/27) 总线扫描 ----
      * ⚠️ 必须在 !I2C 之前: 下面那条只看到 buf[2]=='2' 就认了, 会把
@@ -2575,6 +2612,10 @@ static bool parse_serial_command(control_state_t *ctrl_state, uint8_t *buf, uint
 bool hal_input_update(control_state_t *ctrl_state)
 {
     if (!ctrl_state) return false;
+#ifdef HEXAPOD_F407
+    keyboard_poll(&g_keyboard, ctrl_state, hal_get_tick_ms());
+#endif
+
 
     /* ---- 遥控门超时自解锁 (配合 !RC) ----
      * 锁定由上位机心跳 (!RC 0, ~2s) 维持; 心跳断了 (server 崩/网页强退)

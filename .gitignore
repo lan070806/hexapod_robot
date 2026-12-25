@@ -29,3 +29,6 @@ Thumbs.db
 # F407 Arm GNU build products
 stm32/build/
 stm32/build-enabled/
+
+# Local test artifacts
+tmp/

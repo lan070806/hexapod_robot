@@ -287,7 +287,11 @@
  *   1 = PS2 手柄 (bit-bang SPI GP6~GP9)        — CRSF 同步编译, 可 !MODE crsf 切换
  *   2 = USB CDC 串口命令 (无遥控器, 无需额外硬件)
  * 一块板子同时接上 ELRS 和 PS2 接收器后, 无需焊接/插拔即可用 !MODE 切换输入源 */
+#ifdef HEXAPOD_F407
+#define INPUT_CONTROL_MODE      2
+#else
 #define INPUT_CONTROL_MODE      1   /* ★ 0=CRSF, 1=PS2, 2=USB */
+#endif
 
 /* 上电默认输入源 (运行时参数 input_mode, 可被 flash 里的记录覆盖)。
  * !MODE crsf|ps2 会同时写这个参数, 所以 !CFGW 后重启跟随上次的选择。
@@ -326,7 +330,7 @@
  *   0 = USB CDC 专用于上位机数据传输 (INPUT_CONTROL_MODE==2): 调试输出全部静默,
  *       通道保持干净, 仅承载上位机协议数据 (输入命令解析不受影响)
  * 自动派生: 仅 USB 数据模式 (2) 下为 0, 其余模式恒为 1 */
-#if INPUT_CONTROL_MODE == 2
+#if INPUT_CONTROL_MODE == 2 && !defined(HEXAPOD_F407)
 #define USB_DEBUG_ENABLED       0
 #else
 #define USB_DEBUG_ENABLED       1
