@@ -27,9 +27,15 @@
 
 /* ==================== 扇区与记录布局 ==================== */
 
+#ifdef HEXAPOD_F407
+#define STORE_PARAMS_FLASH_OFFSET 0xA0000u
+#define STORE_CALIB_FLASH_OFFSET 0xC0000u
+#define STORE_LOG_FLASH_OFFSET 0xE0000u
+#else
 #define STORE_PARAMS_FLASH_OFFSET  0x1FD000u   /* 运行时参数扇区 (XIP 偏移) */
 #define STORE_CALIB_FLASH_OFFSET   0x1FE000u   /* 校准记录扇区 (XIP 偏移) */
 #define STORE_LOG_FLASH_OFFSET     0x1FF000u   /* 事件日志扇区 */
+#endif
 #define STORE_SECTOR_SIZE          4096u       /* W25Q16 扇区大小 */
 #define STORE_PAGE_SIZE            256u        /* 编程页大小 */
 #define STORE_LOG_ENTRY_SIZE       8u
@@ -101,7 +107,7 @@ typedef struct __attribute__((packed)) {
 /* 记录写不下就会溢出到校准扇区 —— 编译期挡住, 别等擦错了才发现 */
 _Static_assert(STORE_PARAMS_RECORD_BYTES <= STORE_SECTOR_SIZE,
                "params record exceeds its flash sector");
-_Static_assert((STORE_CALIB_FLASH_OFFSET - STORE_PARAMS_FLASH_OFFSET) == STORE_SECTOR_SIZE,
+_Static_assert((STORE_CALIB_FLASH_OFFSET - STORE_PARAMS_FLASH_OFFSET) >= STORE_SECTOR_SIZE,
                "params sector must be exactly one sector wide");
 
 /** 事件日志条目: 8 字节, 32 条/页, 512 条/扇区 */

@@ -7,6 +7,9 @@
  */
 
 #include "hexapod_hal.h"
+#ifdef HEXAPOD_F407
+#include "servo_backend.h"
+#endif
 #include "hexapod_config.h"
 #include "bno055.h"
 #include "hexapod_i2c_protocol.h"
@@ -83,6 +86,67 @@ static bool free_pwm_any_dirty(void)
     return false;
 }
 
+#ifdef HEXAPOD_F407
+bool hal_servo_init(void)
+{
+    memset(&g_servo_batch, 0, sizeof(g_servo_batch));
+    /* Sensor/spare-PWM I2C is independent of the joint UART. */
+    i2c_init(PCA9685_I2C_INSTANCE, PCA9685_I2C_BAUD);
+    pca9685_init();
+    g_servo_available = servo_backend_init();
+    return g_servo_available;
+}
+bool hal_servo_set_angle(uint8_t id, int16_t angle, uint16_t move_time)
+{
+    (void)move_time;
+    bool ok = servo_backend_stage(id, angle);
+    if (id < 18) {
+        g_servo_batch.angles[id] = angle;
+        g_servo_batch.pulses[id] = pca9685_angle_to_pulse(angle);
+    }
+    return ok;
+}
+bool hal_servo_set_angles(const uint8_t *ids, const int16_t *angles,
+                          uint8_t count, uint16_t move_time)
+{
+    if (!ids || !angles || !count || count > 18) return false;
+    for (uint8_t i = 0; i < count; ++i)
+        if (!hal_servo_set_angle(ids[i], angles[i], move_time)) return false;
+    return true;
+}
+void hal_servo_flush(void)
+{
+    servo_backend_poll();
+    g_last_servo_count = servo_backend_last_count();
+    /* Keep optional PCA9685 spare-channel peripherals on their original path. */
+    if (free_pwm_any_dirty()) {
+        for (uint8_t b = 0; b < pca9685_get_board_count(); ++b) {
+            uint8_t first, last;
+            uint8_t addr = pca9685_get_board_addr(b);
+            free_pwm_range(addr, &first, &last);
+            for (uint8_t i = first; i <= last; ++i) {
+                if (g_free_pwm_dirty[i] && pca9685_write_channel(addr,
+                    free_pwm_ch_base(addr) + i - first, g_free_pwm[i]))
+                    g_free_pwm_dirty[i] = false;
+            }
+        }
+    }
+}
+void hal_servo_free_all(void)
+{
+    servo_backend_stop();
+    hal_servo_power_set_all(false);
+    memset(&g_servo_batch, 0, sizeof(g_servo_batch));
+    memset(g_free_pwm, 0, sizeof(g_free_pwm));
+    memset(g_free_pwm_dirty, 0, sizeof(g_free_pwm_dirty));
+    pca9685_free_all();
+}
+bool hal_servo_is_movement_done(void)
+{
+    /* This interface reports command scheduling completion only. */
+    return servo_backend_idle();
+}
+#else
 bool hal_servo_init(void)
 {
     /* 清零舵机缓存 */
@@ -263,6 +327,8 @@ bool hal_servo_is_movement_done(void)
 {
     return g_servo_batch.count == 0;
 }
+
+#endif
 
 uint8_t hal_get_servo_id(leg_index_t leg_index, uint8_t joint)
 {
@@ -473,7 +539,7 @@ static void battery_status_print(void)
                      (unsigned long)pin_mv, (unsigned long)batt_mv);
     hal_debug_printf("Limits: %d ~ %d mV → %s\r\n",
                      BATTERY_CUTOFF_MV, BATTERY_OVERVOLTAGE_MV,
-                     (batt_mv >= BATTERY_CUTOFF_MV && batt_mv <= BATTERY_OVERVOLTAGE_MV)
+                     (batt_mv >= (uint32_t)BATTERY_CUTOFF_MV && batt_mv <= (uint32_t)BATTERY_OVERVOLTAGE_MV)
                          ? "IN RANGE" : "OUT OF RANGE");
     hal_debug_printf("Protection: BATTERY_CHECK_ENABLED=%d\r\n",
                      BATTERY_CHECK_ENABLED);
@@ -531,6 +597,9 @@ void hal_servo_power_set(uint8_t side, bool enable)
     if (!servo_pwr_initialized) hal_servo_power_init();
 
     uint8_t pin = (side == 0) ? SERVO_PWR_LEFT_PIN : SERVO_PWR_RIGHT_PIN;
+    #ifdef HEXAPOD_F407
+    enable = enable && platform_motion_allowed();
+#endif
     gpio_put(pin, enable ? SERVO_PWR_ACTIVE : !SERVO_PWR_ACTIVE);
 }
 
@@ -555,7 +624,11 @@ void hal_servo_power_set_all(bool enable)
 #define DC_MOTOR1_PIN       2
 #define DC_MOTOR2_PIN       3
 #define DC_MOTOR_PWM_FREQ   10000   /* 10kHz, 直流电机理想范围 */
+#ifdef HEXAPOD_F407
+#define DC_MOTOR_PWM_WRAP   1600
+#else
 #define DC_MOTOR_PWM_WRAP   12500   /* 125MHz / 10kHz = 12500 */
+#endif
 
 static bool dc_motor_initialized = false;
 
@@ -750,7 +823,12 @@ void hal_calib_import(const int16_t offsets[18], uint32_t done_mask)
 static void calib_apply(void)
 {
     uint16_t pulse = pca9685_angle_to_pulse(g_calib_angle);
+    #ifdef HEXAPOD_F407
+    (void)pulse;
+    servo_backend_stage(g_calib_servo, g_calib_angle);
+#else
     pca9685_set_servo_pulse(g_calib_servo, pulse);
+#endif
 }
 
 /* 打印当前校准状态 */
@@ -1156,7 +1234,11 @@ static bool calib_handle_command(uint8_t *buf, uint8_t len)
  * 得留出上拉爬升的时间 (见调用处)。 */
 static int pad_level(uint pin)
 {
+    #ifdef HEXAPOD_F407
+    return gpio_get(pin);
+#else
     return (io_bank0_hw->io[pin].status & IO_BANK0_GPIO0_STATUS_INFROMPAD_BITS) ? 1 : 0;
+#endif
 }
 
 /**
@@ -1989,6 +2071,12 @@ typedef struct {
  */
 static uint8_t cmd_line_push(cmd_line_t *cl, int ch)
 {
+#ifdef HEXAPOD_F407
+    if (ch == -2) {
+        cl->overflow = true;
+        return 0;
+    }
+#endif
     if (ch == '\n' || ch == '\r') {
         uint8_t n = cl->len;
         if (cl->overflow) {
@@ -2414,8 +2502,12 @@ static bool parse_serial_command(control_state_t *ctrl_state, uint8_t *buf, uint
                  * PCB 定版: ID 0~8=右腿→0x41, ID 9~17=左腿→0x40 */
                 uint16_t pulse = pca9685_angle_to_pulse(ang);
                 uint8_t addr = (sid <= 8) ? PCA9685_ADDR_RIGHT : PCA9685_ADDR_LEFT;
+                #ifdef HEXAPOD_F407
+                if (servo_backend_stage(sid, ang)) {
+#else
                 if (pca9685_get_board_idx_by_addr(addr) < pca9685_get_board_count()) {
                     pca9685_set_servo_pulse(sid, pulse);
+#endif
                     hal_debug_printf("Servo %u → angle %d (pulse %u us, addr 0x%02X)\r\n", sid, ang, pulse, addr);
                 } else {
                     hal_debug_printf("Servo %u: board 0x%02X not present\r\n", sid, addr);
@@ -2727,14 +2819,20 @@ void hal_play_sound(uint8_t note_count,
         buzzer_initialized = true;
     }
 
+#ifndef HEXAPOD_F407
     const uint32_t pwm_clk = 125000000UL / 16;   /* 7.8125 MHz */
+#endif
 
     for (uint8_t i = 0; i < note_count && i < 10; i++) {
         if (notes[i] > 0) {
             uint32_t freq = notes[i];
             if (freq < BUZZER_MIN_FREQ_HZ) freq = BUZZER_MIN_FREQ_HZ;
 
-            uint32_t wrap = pwm_clk / freq;   /* 200Hz → 39062 */
+            #ifdef HEXAPOD_F407
+            uint32_t wrap = 8000000UL / freq;
+#else
+            uint32_t wrap = pwm_clk / freq;
+#endif   /* 200Hz → 39062 */
             pwm_set_wrap(slice, (uint16_t)(wrap - 1));
             pwm_set_chan_level(slice, chan, wrap / 2);   /* 50% 占空比 */
             sleep_ms(durations[i]);

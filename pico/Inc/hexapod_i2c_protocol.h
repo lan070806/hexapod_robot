@@ -76,6 +76,7 @@
 
 /* ==================== 函数声明 ==================== */
 
+bool pca9685_write_channel(uint8_t addr, uint8_t channel, uint16_t pulse);
 bool pca9685_init(void);
 bool pca9685_set_freq(uint16_t freq);
 

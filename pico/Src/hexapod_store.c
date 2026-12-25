@@ -76,7 +76,11 @@ static uint32_t store_crc32(const uint8_t *data, uint32_t len)
  */
 static void __no_inline_not_in_flash_func(store_feed_watchdog)(void)
 {
+    #ifdef HEXAPOD_F407
+    watchdog_update();
+#else
     watchdog_hw->load = 10000000u;
+#endif
 }
 
 /**

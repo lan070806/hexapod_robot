@@ -277,7 +277,7 @@ static void compute_leg_ik(hexapod_t *robot, leg_index_t leg_index, int16_t gait
     effective_body_rot.x = robot->state.body_rot.x + robot->state.body_rot_offset.x;
     effective_body_rot.y = robot->state.body_rot.y + robot->state.body_rot_offset.y;
     effective_body_rot.z = robot->state.body_rot.z + robot->state.body_rot_offset.z;
-    bool ok = hexapod_ik_complete(&target_foot,
+    (void)hexapod_ik_complete(&target_foot,
                                  &robot->state.body_pos,
                                  &effective_body_rot,
                                  leg_index,

@@ -45,7 +45,11 @@
  * 换板/改板时手工改这一处并重新编译 —— 版次只在 hardware/README.md 与这里维护。
  * 与固件版本的区别: 固件版本是"板上跑的哪次编译", 硬件版本是"跑在哪版板子上",
  * 两者组合才能判定"这个现象是固件引入的还是这批板子特有的"。 */
+#ifdef HEXAPOD_F407
+#define HEXAPOD_HW_VERSION "STM32F407ZGT6 ZP35D UART"
+#else
 #define HEXAPOD_HW_VERSION "PCB v2"
+#endif
 
 /* ==================== 机械参数配置 ==================== */
 

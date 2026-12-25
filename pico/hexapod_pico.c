@@ -18,6 +18,9 @@
 #include "pico/time.h"
 #include "hardware/watchdog.h"
 #include "hexapod_core.h"
+#ifdef HEXAPOD_F407
+#include "servo_backend.h"
+#endif
 #include "hexapod_config.h"
 #include "hexapod_crsf.h"
 #include "hexapod_i2c_protocol.h"
@@ -57,7 +60,7 @@ bool robot_init(void)
  *   摇杆居中 → ~992，推到底 → ~172 或 ~1811
  *   拨杆低位 → <792，中位 → ~992，高位 → >1192
  */
-static void debug_print_crsf(const crsf_state_t *crsf)
+static void __attribute__((unused)) debug_print_crsf(const crsf_state_t *crsf)
 {
     if (!crsf) {
         hal_debug_printf("[DBG1] CRSF state unavailable\r\n");
@@ -131,7 +134,11 @@ int main(void)
     sleep_ms(2000);  /* 等待USB串口稳定 */
 
     hal_debug_printf("\r\n=================================\r\n");
+#ifdef HEXAPOD_F407
+    hal_debug_printf("Hexapod Robot - STM32F407 ZP35D serial port\r\n");
+#else
     hal_debug_printf("Hexapod Robot - Raspberry Pi Pico\r\n");
+#endif
     hal_debug_printf("=================================\r\n");
     hal_fw_version_print();     /* 网页开始页/串口都靠这行核对板上固件 */
 
@@ -291,7 +298,13 @@ int main(void)
 
     /* 硬件信息打印 */
     hal_debug_printf("\r\n");
+#ifdef HEXAPOD_F407
+    hal_debug_printf("Servo: ZP35D via USART2 PA2, 115200 8N1\r\n");
+    hal_debug_printf("Console: USART1 PA9/PA10 via USB-UART, 115200 8N1\r\n");
+    hal_debug_printf("Port-page GP labels map through stm32/platform.c\r\n");
+#else
     hal_debug_printf("Servo: PCA9685 x2 via I2C (GP14/GP15)\r\n");
+#endif
 #if INPUT_CONTROL_MODE == 0
     hal_debug_printf("Input: CRSF (ELRS) via UART1 (GP4/GP5) @420000 baud\r\n");
 #elif INPUT_CONTROL_MODE == 1
@@ -343,12 +356,15 @@ int main(void)
     uint32_t last_debug_time  = 0;
     uint32_t last_ch_telem_time = 0;
     uint32_t last_update      = 0;
-    uint32_t frame_delta_total = 0;
+    uint32_t __attribute__((unused)) frame_delta_total = 0;
     uint32_t last_battery_check = 0;
     bool     servo_power_cut    = false;   /* 舵机供电是否已被过放/过压保护切断 */
 
     while (1) {
         watchdog_update();
+#ifdef HEXAPOD_F407
+        servo_backend_poll();
+#endif
         uint32_t now = to_ms_since_boot(get_absolute_time());
 
         /* ---- 每20ms控制循环 ---- */
@@ -477,7 +493,7 @@ int main(void)
                 }
                 hal_debug_printf("[BATT] Check disabled at runtime. Servo power restored.\r\n");
             }
-        } else if (now - last_battery_check >= BATTERY_CHECK_INTERVAL_MS) {
+        } else if (now - last_battery_check >= (uint32_t)BATTERY_CHECK_INTERVAL_MS) {
             last_battery_check = now;
             uint16_t voltage = hal_get_battery_voltage();
 

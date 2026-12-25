@@ -14,6 +14,9 @@
 
 #include "hexapod_i2c_protocol.h"
 #include "hexapod_config.h"
+#ifdef HEXAPOD_F407
+#include "servo_backend.h"
+#endif
 #include "hexapod_hal.h"    /* hal_debug_printf (受 USB_DEBUG_ENABLED 门控) */
 #include <string.h>
 #include <stdio.h>
@@ -211,22 +214,14 @@ bool pca9685_set_freq(uint16_t freq)
 
 uint16_t pca9685_angle_to_pulse(int16_t angle)
 {
-    /* 舵机角度 → PWM 脉宽映射：
-     *   角度 0   = 舵机中位 → 1500us
-     *   角度 +900 = +90°  → 2500us (顺时针极限)
-     *   角度 -900 = -90°  →  500us (逆时针极限)
-     *
-     *   右腿 invert=true 时 IK 输出负角度，此处正确处理正负双向映射 */
-#define SERVO_PULSE_MID 1500
-
-    if (angle <= -900) return SERVO_PULSE_MIN;
-    if (angle >=  900) return SERVO_PULSE_MAX;
-
-    /* pulse = 1500 + angle * (1000 / 900)，即每 0.9° 偏移 10us */
-    int32_t pulse = SERVO_PULSE_MID + ((int32_t)angle * 1000) / 900;
-    if (pulse < SERVO_PULSE_MIN) pulse = SERVO_PULSE_MIN;
-    if (pulse > SERVO_PULSE_MAX) pulse = SERVO_PULSE_MAX;
-    return (uint16_t)pulse;
+#ifdef HEXAPOD_F407
+    int32_t value = 1500 + (int32_t)angle * 2000 / 2700;
+    return value < 500 || value > 2500 ? 0 : (uint16_t)value;
+#else
+    if (angle <= -900) return 500;
+    if (angle >= 900) return 2500;
+    return (uint16_t)(1500 + (int32_t)angle * 1000 / 900);
+#endif
 }
 
 /* ==================== 舵机 ID → 物理通道映射 (PCB 定版) ==================== */
@@ -341,7 +336,7 @@ bool pca9685_write_all_channels(uint8_t addr, const uint16_t *pulses, uint8_t co
     return (ret == (int)sizeof(data));
 }
 
-bool pca9685_set_servo_pulse(uint8_t servo_id, uint16_t pulse_us)
+bool pwm_physical_set_servo_pulse(uint8_t servo_id, uint16_t pulse_us)
 {
     if (servo_id >= SERVO_TOTAL_COUNT) return false;
 
@@ -506,4 +501,29 @@ void pca9685_scan_bus(void)
     }
     
     hal_debug_printf("Scan complete.\r\n");
+}
+
+#ifdef HEXAPOD_F407
+bool pca9685_set_servo_pulse(uint8_t id, uint16_t p)
+{
+    return servo_backend_stage_p(id, p);
+}
+#else
+bool pca9685_set_servo_pulse(uint8_t id, uint16_t p)
+{
+    return pwm_physical_set_servo_pulse(id, p);
+}
+#endif
+
+bool pca9685_write_channel(uint8_t addr, uint8_t channel, uint16_t pulse)
+{
+    uint8_t board = pca9685_get_board_idx_by_addr(addr);
+#ifdef HEXAPOD_F407
+    if (!platform_motion_allowed()) return false;
+#endif
+    if (channel >= 16 || board >= g_board_count) return false;
+    uint16_t count = pulse_to_count(pulse, g_board_pwm_period_us[board]);
+    uint8_t values[4] = {0,0,(uint8_t)count,(uint8_t)(count >> 8)};
+    if (!pulse) values[3] = 0x10;
+    return pca9685_write_burst(addr, PCA9685_LED0_ON_L + 4 * channel, values, 4);
 }

@@ -1,3 +1,5 @@
+> STM32F407ZGT6＋ZP35D串口移植入口见 [stm32/README.md](stm32/README.md)，含构建、引脚分配、验证结果和待测项。
+
 # Hexapod Robot
 
 六足机器人，基于 Raspberry Pi Pico (RP2040)。18 路数字舵机（2× PCA9685）、
